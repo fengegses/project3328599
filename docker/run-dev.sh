@@ -77,7 +77,7 @@ fi
 RUN_ARGS+=("${TTY_ARGS[@]}")
 
 if [[ "$PRIVILEGED" == "1" ]]; then
-    RUN_ARGS+=(--privileged --cgroupns=host)
+    RUN_ARGS+=(--privileged --cgroupns=host --ulimit memlock=-1)
 else
     echo "info: PRIVILEGED=0; sched_ext/eBPF kernel operations are unavailable" >&2
 fi
@@ -85,13 +85,17 @@ fi
 if [[ "$PRIVILEGED" == "1" && -d /sys/fs/cgroup ]]; then
     RUN_ARGS+=(-v /sys/fs/cgroup:/sys/fs/cgroup)
 fi
-if [[ "$PRIVILEGED" == "1" && -d /sys/kernel/sched_ext ]]; then
-    RUN_ARGS+=(-v /sys/kernel/sched_ext:/sys/kernel/sched_ext)
+if [[ -d /sys/kernel/sched_ext ]]; then
+    if [[ "$PRIVILEGED" == "1" ]]; then
+        RUN_ARGS+=(-v /sys/kernel/sched_ext:/sys/kernel/sched_ext)
+    fi
 else
     echo "warning: host has no /sys/kernel/sched_ext; use the L1 MockBackend path" >&2
 fi
-if [[ "$PRIVILEGED" == "1" && -d /sys/kernel/btf ]]; then
-    RUN_ARGS+=(-v /sys/kernel/btf:/sys/kernel/btf:ro)
+if [[ -d /sys/kernel/btf ]]; then
+    if [[ "$PRIVILEGED" == "1" ]]; then
+        RUN_ARGS+=(-v /sys/kernel/btf:/sys/kernel/btf:ro)
+    fi
 else
     echo "warning: host BTF directory unavailable; CO-RE eBPF loading will not work" >&2
 fi

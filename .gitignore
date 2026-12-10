@@ -11,6 +11,8 @@ results/*.bin
 results/*.qcow2
 results/*.jsonl
 results/*.log
+results/**/*.jsonl
+results/**/*.log
 
 # eval 骨架占位数据，不提交
 results/skeleton-*/
