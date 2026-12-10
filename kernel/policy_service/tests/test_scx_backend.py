@@ -5,6 +5,7 @@ These tests never load a real BPF scheduler and do not require root.
 """
 from __future__ import annotations
 
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -163,6 +164,51 @@ class ScxBackendTests(unittest.TestCase):
     def test_non_empty_params_and_unknown_policy_are_rejected(self):
         self.assertEqual(self.backend.apply("scx_simple", {"arbitrary": "value"})["error"]["code"], "E_PARAM")
         self.assertEqual(self.backend.apply("scx_lavd", {})["error"]["code"], "E_PARAM")
+
+    def test_process_termination_shares_one_deadline_for_term_and_kill(self):
+        import subprocess
+
+        class StubbornProcess:
+            def __init__(self):
+                self.killed = False
+                self.wait_timeouts = []
+
+            def poll(self):
+                return -9 if self.killed else None
+
+            def terminate(self):
+                pass
+
+            def kill(self):
+                self.killed = True
+
+            def wait(self, timeout=None):
+                self.wait_timeouts.append(timeout)
+                if not self.killed:
+                    raise subprocess.TimeoutExpired("scx_simple", timeout)
+                return -9
+
+        proc = StubbornProcess()
+        budget = 0.05
+        self.backend._terminate_process(proc, timeout=budget)
+        self.assertTrue(proc.killed)
+        self.assertEqual(len(proc.wait_timeouts), 2)
+        self.assertLessEqual(sum(proc.wait_timeouts), budget + 1e-9)
+
+    def test_d7_shell_launchers_pass_bash_syntax_check(self):
+        repo_root = Path(__file__).resolve().parents[3]
+        for relative in (
+            "kernel/policy_service/run-scx.sh",
+            "kernel/policy_service/verify-d7-real.sh",
+        ):
+            script = repo_root / relative
+            result = subprocess.run(
+                ["bash", "-n", str(script)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, f"{relative}: {result.stderr}")
 
     def test_unknown_external_scheduler_is_never_unloaded_or_replaced(self):
         self.state_file.write_text("enabled\n", encoding="utf-8")

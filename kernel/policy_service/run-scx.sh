@@ -36,13 +36,10 @@ fi
 }
 for policy in scx_simple scx_rusty; do
     [[ -x "$BIN_DIR/$policy" ]] || {
-        echo "warning: $BIN_DIR/$policy is missing; that policy will not be advertised" >&2
+        echo "error: $BIN_DIR/$policy is required for D7 P1-0 real switch acceptance" >&2
+        exit 1
     }
 done
-[[ -x "$BIN_DIR/scx_simple" ]] || {
-    echo "error: scx_simple is required for the D7 baseline" >&2
-    exit 1
-}
 
 mkdir -p "$(dirname -- "$SOCKET")"
 cd "$ROOT"

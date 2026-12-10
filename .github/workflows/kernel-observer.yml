@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+name: kernel-observer-build
+
+on:
+  push:
+    paths:
+      - "kernel/observer/**"
+      - ".github/workflows/kernel-observer.yml"
+  pull_request:
+    paths:
+      - "kernel/observer/**"
+      - ".github/workflows/kernel-observer.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libbpf build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm bpftool libbpf-dev libelf-dev zlib1g-dev make gcc pkg-config
+      - name: Build CO-RE observer
+        run: make -C kernel/observer clean all
+      - name: Check observer schema contract
+        run: python -m unittest discover -s kernel/observer/tests -v

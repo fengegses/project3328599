@@ -35,3 +35,10 @@
 - 不把 scx 二进制与调度器源码放进 `results/`（只放 JSON 与图表）。
 - 不改 `agent/` 的决策逻辑；接口不够用时提 PR 改 `docs/interface.md`，B 评估后升版本号。
 - 不把赛题 PDF、官方资料提交到公开仓库。
+
+
+## A3 / D7 交付状态（2026-12-10）
+
+- **A3 observer 实现已加入**：`kernel/observer/` 使用 libbpf CO-RE/BTF 采集 sched_wakeup、sched_switch runnable latency，用户态聚合 1 Hz 指标并写入 `/var/lib/ace/observations.jsonl`。构建与 schema CI 已通过；目标机 BPF attach、cgroup 数据和 Agent validate 仍需在 openEuler 6.12.119 实机完成。
+- **D7 policy_service 已合入**：PR #9 已进入 main。后续 P1-0 加固与真机验收脚本在 `feature/d7-p1-real-acceptance` 分支。
+- **实机验收状态不能由 CI 替代**：A3 JSONL 校验与 D7 `apply(scx_simple) → apply(scx_rusty) → unload` 必须在目标机执行并留存日志；未执行前标记 BLOCKED。

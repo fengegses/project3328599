@@ -163,29 +163,60 @@ class ScxBackend:
                 pass
 
     def _terminate_process(self, proc, timeout: float | None = None) -> None:
+        """Stop a scheduler process within one shared time budget.
+
+        Reserve part of the budget for SIGKILL and the caller's sysfs detach
+        check. A timed-out graceful wait must not consume the same timeout a
+        second time after SIGKILL.
+        """
         if proc is None or proc.poll() is not None:
             return
-        wait_timeout = self.stop_timeout if timeout is None else max(0.01, timeout)
+        budget = self.stop_timeout if timeout is None else max(0.0, timeout)
+        deadline = time.monotonic() + budget
         try:
             proc.terminate()
-            proc.wait(timeout=wait_timeout)
-        except subprocess.TimeoutExpired:
-            LOG.error("scheduler process did not stop in %.1fs; sending SIGKILL", wait_timeout)
-            proc.kill()
-            try:
-                proc.wait(timeout=wait_timeout)
-            except subprocess.TimeoutExpired:
-                LOG.exception("scheduler process remained after SIGKILL")
         except ProcessLookupError:
-            pass
+            return
+
+        remaining = max(0.0, deadline - time.monotonic())
+        graceful_wait = remaining * 0.5
+        if graceful_wait > 0:
+            try:
+                proc.wait(timeout=graceful_wait)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+            except ProcessLookupError:
+                return
+
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            return
+
+        # Do not block past the shared deadline; leave the rest to the
+        # caller so it can confirm /sys/kernel/sched_ext/state == disabled.
+        remaining = max(0.0, deadline - time.monotonic())
+        kill_wait = remaining * 0.5
+        if kill_wait > 0:
+            try:
+                proc.wait(timeout=kill_wait)
+            except subprocess.TimeoutExpired:
+                LOG.error("scheduler process remained after SIGKILL")
+            except ProcessLookupError:
+                pass
+        if proc.poll() is None:
+            LOG.error("scheduler process is still alive after SIGKILL")
 
     def _wait_kernel_state(self, expected: str, timeout: float) -> bool:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
             if self._kernel_state() == expected:
                 return True
-            time.sleep(self.poll_interval)
-        return self._kernel_state() == expected
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(self.poll_interval, remaining))
 
     def _clear_owned(self) -> None:
         self._proc = None
@@ -198,10 +229,10 @@ class ScxBackend:
         proc = self._proc
         if proc is None:
             return self._kernel_state() == "disabled"
-        budget = self.stop_timeout if timeout is None else max(0.01, timeout)
+        budget = self.stop_timeout if timeout is None else max(0.0, timeout)
         deadline = time.monotonic() + budget
         self._state = "disabling"
-        self._terminate_process(proc, timeout=max(0.01, deadline - time.monotonic()))
+        self._terminate_process(proc, timeout=max(0.0, deadline - time.monotonic()))
         stopped = self._wait_kernel_state("disabled", max(0.0, deadline - time.monotonic()))
         if not stopped:
             # Keep ownership information: never launch a second scheduler while
@@ -266,7 +297,7 @@ class ScxBackend:
             if return_code is not None:
                 reason = f"{policy} exited before registration (exit={return_code}, state={state}, ops={ops})"
                 cleanup_deadline = time.monotonic() + cleanup_budget
-                self._terminate_process(proc, timeout=max(0.01, cleanup_deadline - time.monotonic()))
+                self._terminate_process(proc, timeout=max(0.0, cleanup_deadline - time.monotonic()))
                 stopped = self._wait_kernel_state("disabled", max(0.0, cleanup_deadline - time.monotonic()))
                 if stopped:
                     self._clear_owned()
@@ -285,7 +316,9 @@ class ScxBackend:
                 else:
                     self._state = "enabled"
                 return False, reason, int((time.monotonic() - started) * 1000)
-            time.sleep(self.poll_interval)
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(self.poll_interval, remaining))
 
         reason = f"{policy} did not register within {start_budget:.1f}s"
         cleanup_deadline = time.monotonic() + cleanup_budget
@@ -392,13 +425,20 @@ class ScxBackend:
             started = time.monotonic()
             deadline = started + 3.0  # frozen interface contract: apply blocks at most 3 s
             if previous:
-                stop_budget = min(self.stop_timeout, max(0.01, deadline - time.monotonic()))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.02:
+                    return _error("E_BUSY", "apply budget is exhausted before stopping the previous scheduler")
+                stop_budget = min(self.stop_timeout, remaining)
                 if not self._stop_owned_locked(timeout=stop_budget):
                     return _error("E_BUSY", "previous scheduler did not detach; refusing a second load")
 
-            remaining = max(0.01, deadline - time.monotonic())
-            cleanup_budget = min(self.stop_timeout, max(0.05, remaining * 0.2))
-            startup_budget = min(self.startup_timeout, max(0.01, remaining - cleanup_budget))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.05:
+                return _error("E_BUSY", "apply budget is exhausted before starting the target scheduler")
+            cleanup_budget = min(self.stop_timeout, max(0.01, remaining * 0.2))
+            startup_budget = min(self.startup_timeout, remaining - cleanup_budget)
+            if startup_budget <= 0:
+                return _error("E_BUSY", "no apply budget remains for scheduler startup")
             self._state = "enabling"
             ok, reason, _ = self._start_locked(
                 policy,
