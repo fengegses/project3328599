@@ -272,7 +272,7 @@ def cmd_summary(args):
         "degraded": degraded,
         "failed": failed,
         "agent_summary_note": agent_note,
-        "methodology": "team-repo docs/methodology.md v0.1 (60s steady, 10s warmup, N=5, median+IQR)",
+        "methodology": "team-repo docs/methodology.md v0.2 (60s steady, 10s warmup, N=5, median+IQR)",
         "note": ("placeholder values are null; never cite them as results" if not measured
                  else "produced from measured raw files"),
     }

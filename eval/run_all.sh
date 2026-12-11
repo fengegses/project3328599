@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # 评测唯一入口
-# 依据: 团队仓 eval/README.md 的参数定义 与 docs/methodology.md v0.1 的固定变量
-# 参数: --profile l1|l3 --baseline a|b|c --adaptive --reps 5 --mode skeleton|real
+# 依据: eval/README.md 与 docs/methodology.md v0.2；profile 是环境标签，实际环境类型另记
+# 参数: --profile l1|l2|l3 --baseline a|b|c --adaptive --reps 5 --mode skeleton|real
 #
 # skeleton  只验证参数 / 流程 / 结果目录格式；所有数据 measured=false，不进入报告。
 # real      执行真实负载并采集数据；依赖缺失则失败退出，绝不产出伪数据。
 #
-# 固定变量（methodology v0.1 §5）: governor=performance、turbo=off、绑 P 核、预热 10s、
-# 稳态 60s。核数由 nproc 自动推断，不写死 0-15（L3 数据机 32 逻辑 CPU，L2 虚机 8 核）。
+# 固定变量（methodology v0.2 §5）: governor=performance、turbo=off、P-core cpuset、预热 10s、
+# 稳态 60s。正式测试必须显式传入现场确认的 --cpuset，不要默认使用 nproc 全核。
 set -euo pipefail
 
 PROFILE="l3"
@@ -31,8 +31,8 @@ usage() {
   cat <<'EOF'
 用法: run_all.sh [选项]
 
-  --profile l1|l2|l3     运行环境 profile，默认 l3
-                         l1=Docker；l2=openEuler 虚机（OVA）；l3=裸机数据机
+  --profile l1|l2|l3     结果环境标签，默认 l3
+                         l1=Docker；l2=openEuler 24.03-SP3（L2-bare/L2-vm 需另记）；l3=Ubuntu 26.04 附录
   --baseline a|b|c       a=原生 EEVDF；b=固定单策略；c=openEuler 6.6 默认内核
   --adaptive             启用自适应策略（连接 policy_service，统计切换次数）
   --reps N               重复轮次，默认 5
