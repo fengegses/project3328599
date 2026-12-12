@@ -165,9 +165,26 @@ for REP in $(seq 1 "$REPS"); do
 done
 
 echo "[5/5] summary + plots"
+# docs/interface.md §6：自适应运行需同时满足 degraded=false、failed=0、
+# 且 decisions.jsonl 通过 validate。三条件缺一不可，不能校验时不伪造通过。
+DEC_ARG=()
+if [[ "$ADAPTIVE" -eq 1 ]]; then
+  DEC_FILE="$OUT/decisions.jsonl"
+  [[ -f "$DEC_FILE" ]] || DEC_FILE="$OUT/run-01/decisions.jsonl"
+  if [[ -f "$DEC_FILE" ]] && "$PY" -m agent.cli validate decisions "$DEC_FILE" >/dev/null 2>&1; then
+    DEC_ARG=(--decisions-valid 0)
+  elif [[ -f "$DEC_FILE" ]]; then
+    DEC_ARG=(--decisions-valid 1)
+    echo "  [warn] decisions.jsonl 未通过 validate，本轮 reportable=false" >&2
+  else
+    # 未找到日志则不传该参数，汇总侧据此置 reportable=false 并标 reportable_unverified
+    echo "  [warn] 未找到 decisions.jsonl，本轮 reportable=false（未校验）" >&2
+  fi
+fi
+
 "$PY" "$ROOT/eval/summarize.py" summary --dir "$OUT" --reps "$REPS" \
   --adaptive "$ADAPTIVE" --cpuset "$CPUSET" --fixed-applied "$FIXED_APPLIED" \
-  --fixed-notes "$FIXED_NOTES"
+  --fixed-notes "$FIXED_NOTES" "${DEC_ARG[@]}"
 "$PY" "$ROOT/eval/plots/make_plots.py" --dir "$OUT"
 
 echo

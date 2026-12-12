@@ -11,7 +11,7 @@
   - 自适应运行的切换次数与退化标记取自 agent-summary.json（docs/interface.md §6.2），
     该文件缺失时字段置 null 并记录原因，不由本脚本推算或补造。
 
-依据: 团队仓 eval/README.md 数据格式 与 docs/methodology.md v0.1 第 8 节。
+依据: 团队仓 eval/README.md 数据格式 与 docs/methodology.md v0.2 第 8 节。
 """
 
 import argparse
@@ -72,10 +72,17 @@ def median(values):
 
 
 def cpu_topology():
-    """读取 lscpu 拓扑，用于报告核对绑核集合是否落在 P 核上。"""
+    """读取 lscpu 拓扑，用于报告核对绑核集合是否落在 P 核上。
+
+    lscpu 的输出随 locale 变化（中文环境下键名为「型号名称」等），
+    因此强制以 LC_ALL=C 运行，保证键名为英文，不受系统语言影响。
+    """
     info = {}
     try:
-        out = subprocess.check_output(["lscpu"], stderr=subprocess.DEVNULL)
+        env = dict(os.environ)
+        env["LC_ALL"] = "C"
+        env["LANG"] = "C"
+        out = subprocess.check_output(["lscpu"], stderr=subprocess.DEVNULL, env=env)
         text = out.decode("utf-8", "replace")
     except Exception:
         return info
@@ -87,6 +94,42 @@ def cpu_topology():
         if key in ("Model name", "CPU(s)", "Thread(s) per core",
                    "Core(s) per socket", "Socket(s)", "NUMA node(s)"):
             info[key] = val
+    return info
+
+
+def glibc_version():
+    """返回 ldd 首行（如 'ldd (GNU libc) 2.38'）。
+
+    methodology v0.2 §8 要求 env-fingerprint.json 记录 glibc，跨机器对比时需要。
+    """
+    try:
+        out = subprocess.check_output(["ldd", "--version"], stderr=subprocess.STDOUT)
+        lines = out.decode("utf-8", "replace").splitlines()
+        return lines[0].strip() if lines else None
+    except Exception:
+        return None
+
+
+def virtualization():
+    """systemd-detect-virt 的结果。'none' 表示裸机，是 L2-bare 的硬前提。"""
+    try:
+        out = subprocess.check_output(["systemd-detect-virt"], stderr=subprocess.DEVNULL)
+        return out.decode("utf-8", "replace").strip() or "none"
+    except Exception:
+        return None
+
+
+def meminfo():
+    """读取 MemTotal / SwapTotal（methodology v0.2 §5 第 6 条要求 SwapUsed=0）。"""
+    info = {}
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+            for line in fh:
+                key, _, val = line.partition(":")
+                if key in ("MemTotal", "SwapTotal"):
+                    info[key] = val.strip()
+    except Exception:
+        pass
     return info
 
 
@@ -139,28 +182,60 @@ def cmd_fingerprint(args):
         except Exception:
             pass
 
+    # 期望值：methodology v0.2 §5 要求的固定变量。与上面的实际观测值分开记录，
+    # 便于 applied=partial 时直接定位差异（是环境不提供该接口，还是设置未生效）。
+    expected = {
+        "cpu_governor": "performance",
+        "cpu_turbo": "off",
+        "cpuset": args.cpuset,
+    }
+    # 两类差异分开记：unavailable=环境不提供该接口（AMD 机无 no_turbo、虚机无 cpufreq），
+    # mismatch=接口存在但值不符合要求。前者不可通过设置修复，后者说明设置未生效。
+    unavailable = []
+    mismatch = []
+    if governor is None:
+        unavailable.append("cpu_governor: 无 /sys/devices/system/cpu/cpu0/cpufreq/ 接口")
+    elif governor != expected["cpu_governor"]:
+        mismatch.append("cpu_governor: 实际 %s，要求 %s" % (governor, expected["cpu_governor"]))
+    if turbo is None:
+        # intel_pstate 不存在属正常情形（AMD 或 intel_pstate=disable），不算失败。
+        unavailable.append("cpu_turbo: 无 /sys/devices/system/cpu/intel_pstate/no_turbo 接口")
+    elif turbo != expected["cpu_turbo"]:
+        mismatch.append("cpu_turbo: 实际 %s，要求 %s" % (turbo, expected["cpu_turbo"]))
+
     data = {
         "schema_version": "0.2",
         "kernel": kernel,
         "distro": distro,
         "arch": platform.machine(),
+        "glibc": glibc_version(),
+        "virtualization": virtualization(),
+        "mem_total": meminfo().get("MemTotal"),
+        "swap_total": meminfo().get("SwapTotal"),
         "cpu_count_logical": os.cpu_count(),
         "cpu_topology": cpu_topology(),
         "btf_vmlinux": btf,
         "sched_ext_state": scx_state,
         "cpu_governor": governor,
         "cpu_turbo": turbo,
+        "expected_fixed_vars": expected,
+        "fixed_vars_unavailable": unavailable,
+        "fixed_vars_mismatch": mismatch,
         "scx_version": probe(["scx_rusty", "--version"]) or "not-installed",
         "profile": args.profile,
         "baseline": args.baseline,
         "reps": args.reps,
         "mode": args.mode,
         "cpuset": args.cpuset,
-        "methodology": "team-repo docs/methodology.md v0.1",
+        "methodology": "team-repo docs/methodology.md v0.2",
     }
     write_json(args.out, data)
     sys.stdout.write("  fingerprint -> %s (kernel=%s, distro=%s, sched_ext=%s, cpuset=%s)\n"
                      % (args.out, kernel, distro, scx_state, args.cpuset))
+    for item in unavailable:
+        sys.stdout.write("  [info] 固定变量接口不可用 — %s\n" % item)
+    for item in mismatch:
+        sys.stdout.write("  [warn] 固定变量不符合要求 — %s\n" % item)
     return 0
 
 
@@ -242,9 +317,16 @@ def cmd_summary(args):
     degraded = None
     failed = None
     agent_note = "not adaptive"
+    reportable = None
+    reportable_unverified = False
     if getattr(args, "adaptive", 0):
         doc, agent_note = load_agent_summary(args.dir)
-        if doc is not None:
+        if doc is None:
+            # --adaptive 1 是"本轮跑了自适应"的明确声明。声明了却没有摘要文件，
+            # 等于判据无从校验，不能返回 null 让引用方自行解释，一律置 false。
+            reportable = False
+            reportable_unverified = True
+        else:
             decisions = doc.get("decisions")
             applied = doc.get("applied")
             failed = doc.get("failed")
@@ -252,6 +334,19 @@ def cmd_summary(args):
             switch_count = applied
             if isinstance(decisions, int) and decisions > 0 and isinstance(failed, int):
                 degradation_rate = round(failed / float(decisions), 6)
+            # docs/interface.md §6：本轮可入报告的判据为
+            # degraded=false 且 failed=0，且 decisions.jsonl 通过 validate（退出码 0）。
+            # validate 结果由调用方通过 --decisions-valid 传入。
+            # 未传入（未找到日志或未执行校验）时不判 true：三条件缺一不可，
+            # 缺校验的数据标 unverified，交由引用方决定是否采用，不由本脚本默认放行。
+            decisions_valid = getattr(args, "decisions_valid", None)
+            if decisions_valid is None:
+                reportable = False
+                reportable_unverified = True
+                agent_note = ("%s; decisions.jsonl 未校验，reportable 置 false"
+                              % agent_note)
+            else:
+                reportable = (degraded is False and failed == 0 and decisions_valid == 0)
 
     data = {
         "schema_version": "0.2",
@@ -271,8 +366,10 @@ def cmd_summary(args):
         "degradation_rate": degradation_rate,
         "degraded": degraded,
         "failed": failed,
+        "reportable": reportable,
+        "reportable_unverified": reportable_unverified,
         "agent_summary_note": agent_note,
-        "methodology": "team-repo docs/methodology.md v0.1 (60s steady, 10s warmup, N=5, median+IQR)",
+        "methodology": "team-repo docs/methodology.md v0.2 (60s steady, 10s warmup, N=5, median+IQR)",
         "note": ("placeholder values are null; never cite them as results" if not measured
                  else "produced from measured raw files"),
     }
@@ -306,6 +403,8 @@ def main():
     p3.add_argument("--cpuset", default=None)
     p3.add_argument("--fixed-applied", default=None)
     p3.add_argument("--fixed-notes", default=None)
+    # docs/interface.md §6：decisions.jsonl 通过 validate 时传 0，未执行则不传。
+    p3.add_argument("--decisions-valid", type=int, default=None)
 
     args = ap.parse_args()
     if args.cmd == "fingerprint":
